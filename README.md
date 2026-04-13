@@ -1,3 +1,6 @@
+# DISCLAIMER !! branch projet
+
+
 # P2V Converter – Turn Physical Machines into Virtual Ones
 
 Transform physical disks into **qcow2 virtual machine images** ready for any hypervisor. Safety-focused tool with intuitive GUI, preventing accidental imaging of running systems. Build a **bootable ISO** for safe offline conversion of any physical machine.
