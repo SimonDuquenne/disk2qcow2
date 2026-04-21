@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 
 
+
 class QCow2CloneResizer:
     """Secure version using cloning instead of direct resizing"""
 
@@ -101,8 +102,10 @@ class QCow2CloneResizer:
                             if match:
                                 percent = float(match.group(1))
                                 scaled_progress = 5 + int(percent * 0.85)
+
                                 if progress_callback:
                                     progress_callback(scaled_progress, f"Compressing: {int(percent)}%")
+
                                 last_update_time = current_time
                         except (ValueError, IndexError, AttributeError):
                             pass
@@ -282,7 +285,9 @@ class QCow2CloneResizer:
     @staticmethod
     def get_image_info(image_path):
         """Get QCOW2 image information"""
+
         try:
+
             if not os.path.exists(image_path):
                 raise FileNotFoundError(f"Image file does not exist: {image_path}")
 
@@ -323,12 +328,16 @@ class QCow2CloneResizer:
                     error_msg += f"Fallback info stderr:\n{fallback_result.stderr}\n"
             except subprocess.TimeoutExpired as fallback_timeout:
                 error_msg += f"Fallback check also timed out: {fallback_timeout}\n"
+
             except subprocess.CalledProcessError as fallback_e:
                 error_msg += f"Fallback check also failed: {fallback_e}\n"
+
             except FileNotFoundError as fallback_file:
                 error_msg += f"qemu-img command not found in fallback: {fallback_file}\n"
+
             except OSError as fallback_os:
                 error_msg += f"OS error in fallback check: {fallback_os}\n"
+
 
             print(f"ERROR: {error_msg}")
             raise RuntimeError(error_msg)
@@ -339,10 +348,13 @@ class QCow2CloneResizer:
             )
         except json.JSONDecodeError as e:
             raise json.JSONDecodeError(f"Failed to parse qemu-img JSON output", e.doc, e.pos)
+
         except FileNotFoundError:
             raise FileNotFoundError(f"Image file not found: {image_path}")
+
         except PermissionError:
             raise PermissionError(f"Permission denied accessing image: {image_path}")
+
         except OSError as e:
             raise OSError(f"OS error accessing image {image_path}: {e}")
 
@@ -372,18 +384,23 @@ class QCow2CloneResizer:
                 device_available = True
 
                 try:
+
                     list_result = subprocess.run(
                         ['qemu-nbd', '--list', device],
                         capture_output=True, text=True, timeout=3, check=False
                     )
+
                     if list_result.returncode == 0:
                         print(f"Device {device} is connected (qemu-nbd --list succeeded)")
                         device_available = False
+
                 except subprocess.TimeoutExpired:
                     print(f"Device {device} check timed out, assuming busy")
                     device_available = False
+
                 except FileNotFoundError:
                     print(f"qemu-nbd not found for checking {device}")
+
                 except subprocess.SubprocessError as e:
                     print(f"Subprocess error checking {device} with qemu-nbd --list: {e}")
 
@@ -391,10 +408,12 @@ class QCow2CloneResizer:
                     continue
 
                 try:
+
                     size_result = subprocess.run(
                         ['blockdev', '--getsize64', device],
                         capture_output=True, text=True, timeout=3, check=False
                     )
+
                     if size_result.returncode == 0:
                         # BUG FIX 3: Missing guard for empty stdout before int().
                         # Calling int('') raises ValueError and was swallowed silently.
@@ -406,8 +425,10 @@ class QCow2CloneResizer:
                                 device_available = False
                 except ValueError as e:
                     print(f"Error parsing size for {device}: {e}")
+
                 except FileNotFoundError:
                     print(f"blockdev command not found for checking {device}")
+
                 except subprocess.SubprocessError as e:
                     print(f"Subprocess error checking {device} size: {e}")
 
@@ -415,10 +436,12 @@ class QCow2CloneResizer:
                     continue
 
                 try:
+
                     lsblk_result = subprocess.run(
                         ['lsblk', '-n', device],
                         capture_output=True, text=True, timeout=3, check=False
                     )
+
                     if lsblk_result.returncode == 0 and lsblk_result.stdout.strip():
                         lines = [
                             line.strip()
@@ -428,6 +451,7 @@ class QCow2CloneResizer:
                         if len(lines) > 1:
                             print(f"Device {device} has partitions: {lines}")
                             device_available = False
+
                 except FileNotFoundError:
                     print(f"lsblk command not found for checking {device}")
                 except subprocess.SubprocessError as e:
@@ -441,6 +465,7 @@ class QCow2CloneResizer:
                     print(f"Device {device} is busy/connected")
 
             if not nbd_device:
+
                 print("No free NBD device found, attempting cleanup...")
                 for i in range(16):
                     device = f"/dev/nbd{i}"
@@ -453,8 +478,10 @@ class QCow2CloneResizer:
                             )
                         except subprocess.TimeoutExpired:
                             print(f"Timeout while disconnecting {device}")
+
                         except subprocess.SubprocessError as e:
                             print(f"Subprocess error disconnecting {device}: {e}")
+
                         except FileNotFoundError:
                             print(f"qemu-nbd not found for disconnecting {device}")
 
@@ -480,6 +507,7 @@ class QCow2CloneResizer:
                     connect_cmd,
                     capture_output=True, text=True, check=True, timeout=30
                 )
+
                 if result.stdout:
                     print(f"qemu-nbd stdout: {result.stdout}")
                 if result.stderr:
@@ -653,6 +681,7 @@ class QCow2CloneResizer:
         except PermissionError:
             print(f"Permission error in cleanup_nbd_device")
 
+
     @staticmethod
     def is_nbd_device_free(device_path):
         """Check if a specific NBD device is actually free"""
@@ -723,106 +752,208 @@ class QCow2CloneResizer:
 
     @staticmethod
     def get_partition_layout(nbd_device):
-        """Get partition layout from GParted-modified disk with 5% buffer calculation."""
-        try:
-            print(f"\nGetting partition layout from {nbd_device}...")
+        """Get partition layout with exact byte offsets — no rounding.
 
+        Strategy:
+          1. sfdisk --dump  → sectors × 512 = exact bytes (primary path)
+          2. parted -m unit B → raw bytes with 4096-byte alignment (fallback)
+
+        Returns a dict compatible with the rest of the codebase, extended with:
+          - 'sfdisk_dump': raw dump string (used by clone_disk_structure for
+            lossless restore), or None when parted fallback was used.
+          - 'source': 'sfdisk' | 'parted-unit-B'
+        """
+        SECTOR_SIZE = 512
+
+        # ── Primary path: sfdisk (sectors, zero rounding) ───────────────────
+        try:
+            print(f"\nGetting partition layout from {nbd_device} via sfdisk...")
             result = subprocess.run(
-                ['parted', '-s', nbd_device, 'print'],
+                ['sfdisk', '--dump', nbd_device],
                 capture_output=True, text=True, check=True, timeout=30
             )
+            dump = result.stdout
+            print(f"sfdisk dump:\n{dump}")
 
-            print(result.stdout)
-
-            lines = result.stdout.split('\n')
             partitions = []
             max_end_bytes = 0
 
-            def parse_size_str(size_str):
-                """Parse '1049kB', '538MB', '10.7GB' to bytes"""
-                size_str = size_str.strip()
+            for line in dump.splitlines():
+                # Format: /dev/nbd0p1 : start= 2048, size= 1048576, type=...
+                m = re.match(
+                    r'^(\S+)\s*:\s*start=\s*(\d+),\s*size=\s*(\d+)',
+                    line
+                )
+                if not m:
+                    continue
 
-                gb_match = re.search(r'(\d+(?:[,\.]\d+)?)\s*GB', size_str, re.IGNORECASE)
-                if gb_match:
-                    return int(float(gb_match.group(1).replace(',', '.')) * 1024 ** 3)
+                part_device_path = m.group(1)
+                start_sector = int(m.group(2))
+                size_sectors  = int(m.group(3))
+                end_sector    = start_sector + size_sectors - 1
 
-                mb_match = re.search(r'(\d+(?:[,\.]\d+)?)\s*MB', size_str, re.IGNORECASE)
-                if mb_match:
-                    return int(float(mb_match.group(1).replace(',', '.')) * 1024 ** 2)
+                start_bytes = start_sector * SECTOR_SIZE
+                end_bytes   = end_sector   * SECTOR_SIZE
 
-                kb_match = re.search(r'(\d+(?:[,\.]\d+)?)\s*kB', size_str, re.IGNORECASE)
-                if kb_match:
-                    return int(float(kb_match.group(1).replace(',', '.')) * 1024)
+                part_num_m = re.search(r'(\d+)$', part_device_path)
+                part_num = int(part_num_m.group(1)) if part_num_m else len(partitions) + 1
 
+                partitions.append({
+                    'number':            part_num,
+                    'start':             f"{start_bytes}B",
+                    'end':               f"{end_bytes}B",
+                    'start_bytes':       start_bytes,
+                    'end_bytes':         end_bytes,
+                    'start_sector':      start_sector,
+                    'size_sectors':      size_sectors,
+                    'size':              QCow2CloneResizer.format_size(size_sectors * SECTOR_SIZE),
+                    'blockdev_size_bytes': None,
+                    'source':            'sfdisk',
+                })
+                max_end_bytes = max(max_end_bytes, end_bytes)
+
+            if partitions:
+                # Enrich with kernel-reported sizes via blockdev
+                print(f"\nActual partition sizes from kernel:")
+                for partition in partitions:
+                    pnum = partition['number']
+                    pdev = None
+                    for fmt in [f"{nbd_device}p{pnum}", f"{nbd_device}{pnum}"]:
+                        if os.path.exists(fmt):
+                            pdev = fmt
+                            break
+                    if pdev:
+                        try:
+                            r = subprocess.run(
+                                ['blockdev', '--getsize64', pdev],
+                                capture_output=True, text=True, check=True, timeout=10
+                            )
+                            s = r.stdout.strip()
+                            if s:
+                                partition['blockdev_size_bytes'] = int(s)
+                                print(f"  Partition {pnum}: "
+                                      f"{QCow2CloneResizer.format_size(int(s))}")
+                        except (subprocess.CalledProcessError, subprocess.TimeoutExpired,
+                                ValueError, FileNotFoundError, OSError):
+                            pass
+
+                buffer_5percent       = int(max_end_bytes * 0.05)
+                required_minimum_bytes = max_end_bytes + buffer_5percent
+
+                print(f"\n{'=' * 60}")
+                print(f"Image size calculation (sfdisk — exact sectors):")
+                print(f"  Last partition ends at: "
+                      f"{QCow2CloneResizer.format_size(max_end_bytes)}")
+                print(f"  Safety buffer (5%):     "
+                      f"{QCow2CloneResizer.format_size(buffer_5percent)}")
+                print(f"  RECOMMENDED IMAGE SIZE: "
+                      f"{QCow2CloneResizer.format_size(required_minimum_bytes)}")
+                print(f"{'=' * 60}\n")
+
+                return {
+                    'partitions':               partitions,
+                    'last_partition_end_bytes': max_end_bytes,
+                    'required_minimum_bytes':   required_minimum_bytes,
+                    'partition_count':          len(partitions),
+                    'sfdisk_dump':              dump,
+                    'source':                   'sfdisk',
+                }
+
+            print("[sfdisk] No partitions parsed, falling back to parted...")
+
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired,
+                FileNotFoundError, OSError) as e:
+            print(f"[sfdisk] Unavailable, falling back to parted: {e}")
+
+        # ── Fallback: parted machine-readable output in bytes ────────────────
+        try:
+            print(f"Getting partition layout from {nbd_device} via parted (unit B)...")
+            result = subprocess.run(
+                ['parted', '-s', '-m', nbd_device, 'unit', 'B', 'print'],
+                capture_output=True, text=True, check=True, timeout=30
+            )
+            print(f"parted unit B output:\n{result.stdout}")
+
+            partitions = []
+            max_end_bytes = 0
+
+            for line in result.stdout.splitlines():
+                # Machine format: num:startB:endB:sizeB:fs:name:flags;
+                parts = line.rstrip(';').split(':')
+                if len(parts) < 4:
+                    continue
                 try:
-                    return int(float(size_str.replace(',', '.')))
+                    part_num    = int(parts[0])
+                    start_bytes = int(parts[1].rstrip('B'))
+                    end_bytes   = int(parts[2].rstrip('B'))
+                    size_bytes  = int(parts[3].rstrip('B'))
                 except ValueError:
-                    return 0
+                    continue
 
-            for line in lines:
-                line = line.strip()
-                if re.match(r'^\s*\d+\s+', line):
-                    parts = line.split()
+                # Align start DOWN and end UP to 4096-byte boundaries
+                # to satisfy firmware alignment requirements without drift.
+                aligned_start = (start_bytes // 4096) * 4096
+                aligned_end   = ((end_bytes + 4095) // 4096) * 4096 - 1
 
-                    if len(parts) >= 3:
-                        partition_num = int(parts[0])
-                        start_str = parts[1]
-                        end_str = parts[2]
+                partitions.append({
+                    'number':            part_num,
+                    'start':             f"{aligned_start}B",
+                    'end':               f"{aligned_end}B",
+                    'start_bytes':       aligned_start,
+                    'end_bytes':         aligned_end,
+                    'size':              QCow2CloneResizer.format_size(size_bytes),
+                    'blockdev_size_bytes': None,
+                    'source':            'parted-unit-B',
+                })
+                max_end_bytes = max(max_end_bytes, aligned_end)
 
-                        start_bytes = parse_size_str(start_str)
-                        end_bytes = parse_size_str(end_str)
+            if not partitions:
+                raise RuntimeError("parted returned no partitions")
 
-                        partitions.append({
-                            'number': partition_num,
-                            'start': start_str,
-                            'end': end_str,
-                            'start_bytes': start_bytes,
-                            'end_bytes': end_bytes,
-                            'size': parts[3] if len(parts) > 3 else 'unknown',
-                            'blockdev_size_bytes': None,
-                        })
-
-                        max_end_bytes = max(max_end_bytes, end_bytes)
-
+            # Enrich with kernel-reported sizes
             print(f"\nActual partition sizes from kernel:")
             for partition in partitions:
-                part_num = partition['number']
-                part_device = None
-
-                for path_fmt in [f"{nbd_device}p{part_num}", f"{nbd_device}{part_num}"]:
-                    if os.path.exists(path_fmt):
-                        part_device = path_fmt
+                pnum = partition['number']
+                pdev = None
+                for fmt in [f"{nbd_device}p{pnum}", f"{nbd_device}{pnum}"]:
+                    if os.path.exists(fmt):
+                        pdev = fmt
                         break
-
-                if part_device:
+                if pdev:
                     try:
-                        result = subprocess.run(
-                            ['blockdev', '--getsize64', part_device],
+                        r = subprocess.run(
+                            ['blockdev', '--getsize64', pdev],
                             capture_output=True, text=True, check=True, timeout=10
                         )
-                        actual_size = int(result.stdout.strip())
-                        partition['blockdev_size_bytes'] = actual_size
-                        print(f"  Partition {part_num}: {QCow2CloneResizer.format_size(actual_size)}")
+                        s = r.stdout.strip()
+                        if s:
+                            partition['blockdev_size_bytes'] = int(s)
+                            print(f"  Partition {pnum}: "
+                                  f"{QCow2CloneResizer.format_size(int(s))}")
                     except (subprocess.CalledProcessError, subprocess.TimeoutExpired,
                             ValueError, FileNotFoundError, OSError):
-                        # BUG FIX 5: bare `except` replaced with explicit exception types.
                         pass
 
-            buffer_5percent = int(max_end_bytes * 0.05)
+            buffer_5percent       = int(max_end_bytes * 0.05)
             required_minimum_bytes = max_end_bytes + buffer_5percent
 
             print(f"\n{'=' * 60}")
-            print(f"Image size calculation:")
-            print(f"  Last partition ends at: {QCow2CloneResizer.format_size(max_end_bytes)}")
-            print(f"  Safety buffer (5%):     {QCow2CloneResizer.format_size(buffer_5percent)}")
-            print(f"  RECOMMENDED IMAGE SIZE: {QCow2CloneResizer.format_size(required_minimum_bytes)}")
+            print(f"Image size calculation (parted unit B — 4096-aligned):")
+            print(f"  Last partition ends at: "
+                  f"{QCow2CloneResizer.format_size(max_end_bytes)}")
+            print(f"  Safety buffer (5%):     "
+                  f"{QCow2CloneResizer.format_size(buffer_5percent)}")
+            print(f"  RECOMMENDED IMAGE SIZE: "
+                  f"{QCow2CloneResizer.format_size(required_minimum_bytes)}")
             print(f"{'=' * 60}\n")
 
             return {
-                'partitions': partitions,
+                'partitions':               partitions,
                 'last_partition_end_bytes': max_end_bytes,
-                'required_minimum_bytes': required_minimum_bytes,
-                'partition_count': len(partitions)
+                'required_minimum_bytes':   required_minimum_bytes,
+                'partition_count':          len(partitions),
+                'sfdisk_dump':              None,
+                'source':                   'parted-unit-B',
             }
 
         except Exception as e:
@@ -1015,6 +1146,7 @@ class QCow2CloneResizer:
                 f"The image may have been created successfully. Check: {target_path}"
             )
             print(f"ERROR: {error_msg}")
+
             if os.path.exists(target_path):
                 print("Image file exists, continuing...")
                 return target_path
@@ -1029,79 +1161,134 @@ class QCow2CloneResizer:
 
     @staticmethod
     def clone_disk_structure(source_nbd, target_nbd, layout_info, progress_callback=None):
-        """Clone disk structure (partition table + partitions)"""
+        """Clone disk structure with exact offsets — no rounding.
+
+        Uses sfdisk --restore when a dump is available (lossless, sector-exact).
+        Falls back to parted mkpart with --align none and byte offsets when not.
+        """
         try:
             if progress_callback:
-                progress_callback(40, "Cloning partition table...")
+                progress_callback(40, "Copying partition table header...")
 
             print(f"Cloning disk structure from {source_nbd} to {target_nbd}")
 
+            # Copy first 2 MiB — covers both MBR (512B) and GPT header (34 sectors)
             cmd = [
                 'dd',
                 f'if={source_nbd}',
                 f'of={target_nbd}',
-                'bs=1M',
-                'count=1',
-                'conv=notrunc'
+                'bs=512',
+                'count=4096',       # 2 MiB
+                'conv=notrunc',
+                'status=none',
             ]
-
-            print(f"Copying structure: {' '.join(cmd)}")
-            result = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=300)
+            print(f"Copying header: {' '.join(cmd)}")
+            result = subprocess.run(
+                cmd, capture_output=True, text=True, check=True, timeout=60
+            )
             if result.stderr:
                 print(f"DD stderr: {result.stderr}")
 
-            if progress_callback:
-                progress_callback(50, "Recreating partition table...")
-
-            parted_result = subprocess.run(
-                ['parted', '-s', source_nbd, 'print'],
-                capture_output=True, text=True, check=True
-            )
-
-            table_type = 'msdos'
-            for line in parted_result.stdout.split('\n'):
-                if 'Partition Table:' in line:
-                    table_type = line.split(':')[1].strip()
-                    break
-
-            print(f"Detected partition table type: {table_type}")
-
-            subprocess.run(
-                ['parted', '-s', target_nbd, 'mklabel', table_type],
-                check=True
-            )
-
-            for i, partition in enumerate(layout_info['partitions']):
+            # ── Primary path: sfdisk --restore (sector-exact, preserves UUIDs) ──
+            sfdisk_dump = layout_info.get('sfdisk_dump')
+            if sfdisk_dump:
                 if progress_callback:
-                    progress_callback(55 + i * 5, f"Recreating partition {partition['number']}...")
+                    progress_callback(50, "Restoring partition table via sfdisk...")
 
-                print(
-                    f"Creating partition {partition['number']}:"
-                    f" {partition['start']} - {partition['end']}"
+                # Replace source device name with target in the dump
+                dump_for_target = sfdisk_dump.replace(source_nbd, target_nbd)
+
+                print(f"Restoring via sfdisk --restore to {target_nbd}...")
+                restore = subprocess.run(
+                    ['sfdisk', '--no-reread', '--force', target_nbd],
+                    input=dump_for_target,
+                    capture_output=True, text=True,
+                    check=True, timeout=60
+                )
+                print(f"sfdisk restore output: {restore.stdout.strip()}")
+                if restore.stderr:
+                    print(f"sfdisk restore stderr: {restore.stderr.strip()}")
+
+                time.sleep(2)
+                subprocess.run(['partprobe', target_nbd], check=False)
+                time.sleep(2)
+
+                if progress_callback:
+                    progress_callback(70, "Partition table restored via sfdisk")
+
+            else:
+                # ── Fallback: parted with --align none + byte offsets ────────
+                if progress_callback:
+                    progress_callback(50, "Recreating partition table via parted...")
+
+                # Detect table type from source
+                table_type = 'gpt'
+                try:
+                    pr = subprocess.run(
+                        ['parted', '-s', source_nbd, 'print'],
+                        capture_output=True, text=True, check=True, timeout=15
+                    )
+                    for line in pr.stdout.split('\n'):
+                        if 'Partition Table:' in line:
+                            table_type = line.split(':')[1].strip().lower()
+                            break
+                except (subprocess.CalledProcessError, FileNotFoundError,
+                        subprocess.TimeoutExpired, OSError):
+                    pass
+
+                print(f"Detected partition table type: {table_type}")
+                subprocess.run(
+                    ['parted', '-s', target_nbd, 'mklabel', table_type],
+                    check=True, timeout=15
                 )
 
-                result = subprocess.run(
-                    [
-                        'parted', '-s', target_nbd,
-                        'mkpart', 'primary',
-                        partition['start'], partition['end']
-                    ],
-                    capture_output=True, text=True, check=True
+                for i, partition in enumerate(layout_info['partitions']):
+                    if progress_callback:
+                        progress_callback(55 + i * 5,
+                                          f"Recreating partition {partition['number']}...")
+
+                    start = partition['start']   # e.g. "1048576B"
+                    end   = partition['end']     # e.g. "537919487B"
+
+                    print(f"Creating partition {partition['number']}: {start} → {end}")
+
+                    # --align none is critical: prevents parted from rounding
+                    # the byte offsets we carefully computed.
+                    result = subprocess.run(
+                        [
+                            'parted', '-s', '--align', 'none',
+                            target_nbd, 'mkpart', 'primary', start, end
+                        ],
+                        capture_output=True, text=True, check=True, timeout=30
+                    )
+                    if result.stderr:
+                        print(f"  parted stderr p{partition['number']}: {result.stderr}")
+
+                time.sleep(3)
+                subprocess.run(['partprobe', target_nbd], check=False)
+                time.sleep(2)
+
+                if progress_callback:
+                    progress_callback(70, "Partition table recreated via parted")
+
+            # ── Verification ─────────────────────────────────────────────────
+            try:
+                verify = subprocess.run(
+                    ['sfdisk', '--dump', target_nbd],
+                    capture_output=True, text=True, timeout=15, check=False
                 )
+                print(f"Target partition table:\n{verify.stdout}")
+            except (FileNotFoundError, OSError):
+                pass
 
-                if result.stderr:
-                    print(f"Parted stderr for partition {partition['number']}: {result.stderr}")
-
-            print("Waiting for partitions to be available...")
-            time.sleep(3)
-            subprocess.run(['partprobe', target_nbd], check=False)
-            time.sleep(2)
-
-            verify_result = subprocess.run(
+            lsblk_r = subprocess.run(
                 ['lsblk', target_nbd],
                 capture_output=True, text=True, timeout=10
             )
-            print(f"New partition layout:\n{verify_result.stdout}")
+            print(f"Target partitions:\n{lsblk_r.stdout}")
+
+            if progress_callback:
+                progress_callback(75, "Disk structure cloned successfully")
 
             return True
 
@@ -1194,6 +1381,7 @@ class QCow2CloneResizer:
 
                 with tempfile.TemporaryDirectory() as mount_point:
                     try:
+
                         mount_success = False
                         used_fs = None
 
